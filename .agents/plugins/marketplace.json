@@ -1,0 +1,12 @@
+{
+  "name": "ronakmistry-plugins",
+  "interface": { "displayName": "Ronak Mistry's Plugins" },
+  "plugins": [
+    {
+      "name": "obsidian-memory",
+      "source": { "source": "local", "path": "./plugins/obsidian-memory" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

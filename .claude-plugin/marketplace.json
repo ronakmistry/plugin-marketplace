@@ -1,0 +1,16 @@
+{
+  "name": "ronakmistry-plugins",
+  "owner": {
+    "name": "Ronak Mistry"
+  },
+  "plugins": [
+    {
+      "name": "obsidian-memory",
+      "source": "./plugins/obsidian-memory",
+      "description": "Set up a shared local Obsidian vault, session memory, and search."
+    }
+  ],
+  "metadata": {
+    "description": "Local tools and workflows for Claude Code and Codex."
+  }
+}

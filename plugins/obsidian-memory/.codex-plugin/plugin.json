@@ -1,0 +1,12 @@
+{
+  "name": "obsidian-memory",
+  "version": "0.1.0",
+  "description": "Set up a shared local Obsidian vault, session memory, and search.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Obsidian Memory",
+    "shortDescription": "Set up shared local memory and vault search",
+    "category": "Productivity",
+    "defaultPrompt": "Run Obsidian Memory Setup"
+  }
+}
