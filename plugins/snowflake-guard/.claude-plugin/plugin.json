@@ -1,0 +1,8 @@
+{
+  "name": "snowflake-guard",
+  "version": "0.1.0",
+  "description": "Run tagged Snowflake SQL and Cortex Agent chat under a pinned role and local concurrency limit.",
+  "author": {
+    "name": "Ronak Mistry"
+  }
+}

@@ -7,6 +7,18 @@
       "source": { "source": "local", "path": "./plugins/obsidian-memory" },
       "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
       "category": "Productivity"
+    },
+    {
+      "name": "snowflake-guard",
+      "source": {
+        "source": "local",
+        "path": "./plugins/snowflake-guard"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Data"
     }
   ]
 }

@@ -1,0 +1,12 @@
+{
+  "name": "snowflake-guard",
+  "version": "0.1.0",
+  "description": "Run tagged Snowflake SQL and Cortex Agent chat under a pinned role and local concurrency limit.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Snowflake Guard",
+    "shortDescription": "Run guarded Snowflake SQL and Cortex Agent chat",
+    "category": "Data",
+    "defaultPrompt": "Set up Snowflake Guard"
+  }
+}

@@ -8,6 +8,11 @@
       "name": "obsidian-memory",
       "source": "./plugins/obsidian-memory",
       "description": "Set up a shared local Obsidian vault, session memory, and search."
+    },
+    {
+      "name": "snowflake-guard",
+      "source": "./plugins/snowflake-guard",
+      "description": "Run tagged Snowflake SQL and Cortex Agent chat under a pinned role and local concurrency limit."
     }
   ],
   "metadata": {
