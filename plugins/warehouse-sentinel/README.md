@@ -1,4 +1,4 @@
-# Snowflake Guard
+# Warehouse Sentinel
 
 A macOS-first Codex and Claude Code plugin that wraps Snowflake CLI for
 interactive analytics. It pins a role per account, caps concurrent wrapper
@@ -10,10 +10,10 @@ requests, tags each operation, and keeps per-account instructions on the Mac.
 
 ```sh
 claude plugin marketplace add ronakmistry/plugin-marketplace
-claude plugin install snowflake-guard@ronakmistry-plugins
+claude plugin install warehouse-sentinel@ronakmistry-plugins
 ```
 
-Open a new session and ask Snowflake Guard to set up a connection.
+Open a new session and ask Warehouse Sentinel to set up a connection.
 
 **Codex**
 
@@ -21,7 +21,7 @@ Open a new session and ask Snowflake Guard to set up a connection.
 codex plugin marketplace add ronakmistry/plugin-marketplace
 ```
 
-Install **Snowflake Guard** from **Ronak Mistry’s Plugins** in the Plugins
+Install **Warehouse Sentinel** from **Ronak Mistry’s Plugins** in the Plugins
 Directory and ask it to set up your connection. Refresh the marketplace first
 if you already registered it.
 
@@ -35,7 +35,7 @@ that role access to the agent object and the models and data its tools use, per
 [Snowflake’s agent access guide](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-setup).
 
 ```sh
-guard=plugins/snowflake-guard/scripts/snowflake_guard.py
+guard=plugins/warehouse-sentinel/scripts/warehouse_sentinel.py
 python3 "$guard" setup --account analytics --connection my_snow_profile \
   --role ANALYTICS_READER --warehouse ANALYTICS_WH --auth oauth \
   --workload analytics --max-concurrency 2 --agent ANALYTICS.REPORTING.SALES_AGENT
@@ -47,7 +47,7 @@ Complete sign-in in the browser when prompted. The wrapper asks for a refresh
 token scoped to the selected role and lets Snowflake CLI cache it. Use
 `--auth profile` for a connection that already handles authentication, including
 SSO or key-pair auth. The wrapper stores only connection names and settings.
-Setup prints a path such as `~/.config/snowflake-guard/analytics.instructions.md`.
+Setup prints a path such as `~/.config/warehouse-sentinel/analytics.instructions.md`.
 Edit it to add metric definitions, schema conventions, and other guidance for
 the host. Re-running setup preserves that file. The wrapper keeps the file local
 and sends only the SQL or question supplied for each request.

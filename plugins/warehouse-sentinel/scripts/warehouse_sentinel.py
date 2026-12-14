@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared Snowflake CLI wrapper for the Snowflake Guard plugin."""
+"""Shared Snowflake CLI wrapper for the Warehouse Sentinel plugin."""
 
 import argparse
 import fcntl
@@ -32,7 +32,11 @@ class GuardError(Exception):
 
 def state_dir():
     parent = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    root = parent / "snowflake-guard"
+    root = parent / "warehouse-sentinel"
+    legacy = parent / "snowflake-guard"
+    # Reuse early preview settings and request locks in place.
+    if not root.exists() and (legacy / "accounts.json").is_file():
+        return legacy
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return root
 
@@ -152,7 +156,7 @@ def guarded_sql(profile, statement, tag):
     payload = statement.encode("utf-8").hex()
     return f"""EXECUTE IMMEDIATE $$
 DECLARE
-    denied EXCEPTION (-20001, 'Snowflake Guard account or role mismatch');
+    denied EXCEPTION (-20001, 'Warehouse Sentinel account or role mismatch');
     request_sql VARCHAR DEFAULT TO_VARCHAR(TO_BINARY('{payload}', 'HEX'), 'UTF-8');
     request_result RESULTSET;
 BEGIN
@@ -187,7 +191,7 @@ def cortex_statement(args, profile, question, attribution):
 
 def execute(args, root, profile, config_lock):
     attribution = {
-        "app": "snowflake-guard",
+        "app": "warehouse-sentinel",
         "request_id": uuid.uuid4().hex,
         "client": args.client,
         "workload": profile["workload"],
@@ -205,7 +209,7 @@ def execute(args, root, profile, config_lock):
             statement = cortex_statement(args, profile, content, attribution)
     tag = json.dumps(attribution, separators=(",", ":"))
     with request_slot(root, profile) as slot:
-        print(f"Snowflake Guard request_id={attribution['request_id']}", file=sys.stderr)
+        print(f"Warehouse Sentinel request_id={attribution['request_id']}", file=sys.stderr)
         rows = run_snow(profile, guarded_sql(profile, statement, tag), locks=(config_lock, slot))
     if args.command != "chat":
         return rows
@@ -284,7 +288,7 @@ def main():
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     except (GuardError, OSError, ValueError, KeyError, IndexError) as error:
-        print(f"Snowflake Guard: {error}", file=sys.stderr)
+        print(f"Warehouse Sentinel: {error}", file=sys.stderr)
         return 1
 
 

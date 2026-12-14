@@ -9,10 +9,10 @@
       "category": "Productivity"
     },
     {
-      "name": "snowflake-guard",
+      "name": "warehouse-sentinel",
       "source": {
         "source": "local",
-        "path": "./plugins/snowflake-guard"
+        "path": "./plugins/warehouse-sentinel"
       },
       "policy": {
         "installation": "AVAILABLE",

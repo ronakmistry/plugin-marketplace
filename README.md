@@ -69,8 +69,8 @@ plugin to stop its hooks and jobs. Your vault and notes are preserved.
 Run `python3 -m unittest discover -s tests` and validate both the Claude Code
 marketplace and plugin with `claude plugin validate <path>` before release.
 
-## Snowflake Guard
+## Warehouse Sentinel
 
 Run Snowflake SQL and chat with named Cortex Agents from Codex or Claude Code.
 Both hosts use the same local account configuration and concurrency limit.
-See the [setup and usage guide](plugins/snowflake-guard/README.md).
+See the [setup and usage guide](plugins/warehouse-sentinel/README.md).

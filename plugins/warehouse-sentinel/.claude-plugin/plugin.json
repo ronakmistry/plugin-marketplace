@@ -1,5 +1,5 @@
 {
-  "name": "snowflake-guard",
+  "name": "warehouse-sentinel",
   "version": "0.1.0",
   "description": "Run tagged Snowflake SQL and Cortex Agent chat under a pinned role and local concurrency limit.",
   "author": {

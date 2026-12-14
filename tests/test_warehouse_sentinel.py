@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "plugins/snowflake-guard/scripts/snowflake_guard.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "plugins/warehouse-sentinel/scripts/warehouse_sentinel.py"
 AGENT = "DEMO.ANALYTICS.SALES"
 FAKE_SNOW = """#!/usr/bin/env python3
 import json, os, sys, time
@@ -35,7 +35,7 @@ else:
 """
 
 
-class SnowflakeGuardTest(unittest.TestCase):
+class WarehouseSentinelTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -87,7 +87,7 @@ class SnowflakeGuardTest(unittest.TestCase):
         self.assertEqual(len(self.calls()), 1)
 
     def test_chat_and_account_instructions(self):
-        instructions = self.root / "snowflake-guard/demo.instructions.md"
+        instructions = self.root / "warehouse-sentinel/demo.instructions.md"
         instructions.write_text("Only report complete months.\n")
         self.run_guard("setup", *self.setup_args, check=True)
         self.assertEqual(self.run_guard("instructions", check=True).stdout, instructions.read_text())
@@ -103,6 +103,17 @@ class SnowflakeGuardTest(unittest.TestCase):
         self.assertIn('"thread_id":45,"parent_message_id":67', payload)
         self.assertNotIn(instructions.read_text().strip(), payload)
         self.assertNotEqual(self.run_guard("setup", *self.setup_args, account="alias").returncode, 0)
+
+    def test_preview_account_settings_are_reused(self):
+        current = self.root / "warehouse-sentinel"
+        previous = self.root / "snowflake-guard"
+        current.rename(previous)
+        instructions = previous / "demo.instructions.md"
+        instructions.write_text("Use closed months.\n")
+        self.assertEqual(self.run_guard("instructions", check=True).stdout, instructions.read_text())
+        self.run_guard("sql", text="SELECT 1", check=True)
+        self.assertIn('"app":"warehouse-sentinel"', self.calls()[-1]["sql"])
+        self.assertFalse(current.exists())
 
     def test_sql_and_chat_share_a_slot(self):
         with subprocess.Popen(

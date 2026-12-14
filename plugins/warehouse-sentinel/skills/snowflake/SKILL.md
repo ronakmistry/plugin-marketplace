@@ -1,11 +1,11 @@
 ---
 name: snowflake
-description: Set up or use Snowflake Guard to run tagged SQL and chat with named Snowflake Cortex Agents. Use when the user asks to configure the plugin, query their configured Snowflake account, or ask a configured Cortex Agent.
+description: Set up or use Warehouse Sentinel to run tagged SQL and chat with named Snowflake Cortex Agents. Use when the user asks to configure the plugin, query their configured Snowflake account, or ask a configured Cortex Agent.
 ---
 
-# Snowflake Guard
+# Warehouse Sentinel
 
-Run `python3 "<plugin-root>/scripts/snowflake_guard.py"` with the plugin root
+Run `python3 "<plugin-root>/scripts/warehouse_sentinel.py"` with the plugin root
 resolved relative to this skill file (two directories up). Use the wrapper for
 every SQL query and Cortex Agent turn. Use bare Snowflake CLI only for creating
 or inspecting authentication profiles during setup.
@@ -27,7 +27,7 @@ or inspecting authentication profiles during setup.
    `--auth profile` to inherit an existing profile's authentication. Then run:
 
    ```sh
-   python3 "<plugin-root>/scripts/snowflake_guard.py" setup \
+   python3 "<plugin-root>/scripts/warehouse_sentinel.py" setup \
      --account analytics --connection my_snow_profile --role ANALYTICS_READER \
      --warehouse ANALYTICS_WH --max-concurrency 2 --workload analytics \
      --auth oauth --agent ANALYTICS.REPORTING.SALES_AGENT
