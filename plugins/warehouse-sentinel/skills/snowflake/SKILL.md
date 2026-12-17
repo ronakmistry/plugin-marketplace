@@ -1,6 +1,6 @@
 ---
 name: snowflake
-description: Set up or use Warehouse Sentinel to run tagged SQL and chat with named Snowflake Cortex Agents. Use when the user asks to configure the plugin, query their configured Snowflake account, or ask a configured Cortex Agent.
+description: Set up or use Warehouse Sentinel to run tagged SQL, chat with named Snowflake Cortex Agents, or record feedback on their replies. Use when the user asks to configure the plugin, query a configured account, chat with a configured agent, or rate its reply.
 ---
 
 # Warehouse Sentinel
@@ -53,10 +53,20 @@ relevant domain guidance within the user's request and the wrapper's checks.
   one SELECT, SHOW, DESCRIBE, or DESC statement. Prefer explicit columns and
   bounded output for exploratory queries.
 - Use `chat --account NAME --client CLIENT --agent DB.SCHEMA.AGENT` and pass the
-  question on stdin. If continuing the same conversation, pass the last
+  question on stdin. Chat and feedback use Snowflake's REST API with a PAT
+  restricted to the account's configured role. Use `WAREHOUSE_SENTINEL_CORTEX_PAT`
+  in the local environment. Keep the token out of messages, arguments, and
+  logs. Add `--stream` if the user wants live text. If continuing the same conversation, pass the last
   response's `metadata.thread_id` and `metadata.assistant_message_id` via
   `--thread-id` and `--parent-message-id` from that selected agent. Report
   relevant warnings, tool failures, and citations in the response.
+- When the user explicitly gives a thumbs up or down for a reply, use
+  `feedback --account NAME --client CLIENT --agent DB.SCHEMA.AGENT --rating up`
+  (or `--rating down`). Pass the reply's `metadata.request_id` as `--request-id`.
+  For older replies with no request ID, pass `--thread-id` and
+  `--assistant-message-id`. Use `--comment-stdin` with the comment the user
+  supplied. If the reply or rating is unclear, ask before submitting. Report submission
+  failures and avoid automatic retries after ambiguous failures.
 - Set CLIENT to `codex` or `claude-code` based on which host runs the tool.
   Pass multiline SQL or prompts through a quoted heredoc with an unused
   delimiter, or pass them directly as subprocess input. Keep the configured
