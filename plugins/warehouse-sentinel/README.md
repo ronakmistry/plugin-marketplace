@@ -1,8 +1,9 @@
 # Warehouse Sentinel
 
-A macOS-first Codex and Claude Code plugin that wraps Snowflake CLI for
-interactive analytics. It pins a role per account, caps concurrent wrapper
-requests, tags each operation, and keeps per-account instructions on the Mac.
+A macOS-first Codex and Claude Code plugin for interactive analytics. It uses
+Snowflake CLI for SQL and the Cortex REST API for agent chat and feedback. It
+pins a role per account, caps concurrent requests, adds attribution, and keeps
+per-account instructions on the Mac.
 
 ## Install and authenticate
 
@@ -54,37 +55,67 @@ and sends only the SQL or question supplied for each request.
 
 ## Run SQL or chat
 
+SQL uses the named Snowflake CLI connection. For Cortex chat and feedback,
+provide a Snowflake programmatic access token (PAT) restricted to the configured
+role and account in `WAREHOUSE_SENTINEL_CORTEX_PAT`. The previous
+`WAREHOUSE_SENTINEL_FEEDBACK_PAT` variable is also supported. The CLI verifies the
+configured account and role before the wrapper calls the account's standard
+Snowflake REST endpoint with that role. Keep the token in the local environment.
+
 ```sh
 printf '%s\n' 'SELECT CURRENT_ROLE() AS ROLE;' |
   python3 "$guard" sql --account analytics --client terminal
 
 printf '%s\n' 'Which region had the most orders last month?' |
   python3 "$guard" chat --account analytics --client terminal \
-    --agent ANALYTICS.REPORTING.SALES_AGENT
+    --agent ANALYTICS.REPORTING.SALES_AGENT --stream
 ```
 
 Use `accounts` to list configured connections. Each SQL request accepts one
 statement beginning with SELECT, SHOW, DESCRIBE, or DESC. Put a leading CTE
 inside SELECT if needed. For example, use `SELECT * FROM (WITH … SELECT …)`.
-Use `chat` with an agent named during setup. It calls
-[DATA_AGENT_RUN](https://docs.snowflake.com/en/sql-reference/functions/data_agent_run)
-through Snowflake CLI and returns the completed JSON response. To continue,
-use the same agent with `--thread-id` and `--parent-message-id` from the prior
-response’s `metadata.thread_id` and `metadata.assistant_message_id`.
+Use `chat` with an agent named during setup. It calls the
+[Cortex Agents Run API](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-run)
+and returns the completed JSON on stdout. Add `--stream` to display answer text
+on stderr as it arrives. A first turn creates a thread. To continue, use the
+same agent with `--thread-id` and `--parent-message-id` from the prior response's
+`metadata.thread_id` and `metadata.assistant_message_id`. The wrapper includes
+Snowflake's native request ID from the HTTP response in `metadata.request_id`
+when available.
+
+## Rate a Cortex Agent reply
+
+Use `feedback` with `--rating up` or `--rating down`. Add
+`--comment-stdin` to send an optional comment from stdin. Feedback uses the same
+REST credential as chat.
+
+```sh
+printf '%s\n' 'The answer used the wrong reporting month.' |
+  python3 "$guard" feedback --account analytics --client terminal \
+    --agent ANALYTICS.REPORTING.SALES_AGENT --rating down \
+    --request-id "$cortex_request_id" --comment-stdin
+```
+
+Set `cortex_request_id` to `metadata.request_id` from the reply you want to rate.
+For replies without that field, pass the reply's `--thread-id` and
+`--assistant-message-id`. The wrapper can use them to look up the Cortex request
+ID in the agent's observability events. That lookup requires monitoring access
+to the agent, and its trace can take time to appear.
+The rating and any comment go to the
+[Snowflake Feedback REST API](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-feedback-rest-api).
 
 ## Inspect the controls
 
 - A request such as `USE ROLE ACCOUNTADMIN;` fails locally. The wrapper sets
   the primary role, disables secondary roles, then verifies the active account
   and role inside the session before executing the request.
-- SQL, chat, and `doctor` share a per-account cap on this Mac. Requests above
+- SQL, chat, feedback, and `doctor` share a per-account cap on this Mac. Requests above
   the cap fail immediately so callers can decide when to retry. A slot covers
-  the foreground CLI command. Snowflake controls any independent server-side
+  the foreground CLI command or the account check and REST call. Snowflake controls any independent server-side
   work and credits.
-- Read the JSON `QUERY_TAG` for the requested statement in Snowflake Query
-  History. It has a request ID, host label, operation, and configured workload.
-  Match it to the request ID shown on stderr. The host label is supplied by
-  the caller. Chat also includes the same fields as Cortex client metadata.
+- In Snowflake Query History, the JSON `QUERY_TAG` includes the app, client,
+  operation, and configured workload. The client label is supplied by the
+  caller. Chat also includes the same fields as Cortex client metadata.
   Agent-generated queries may have their own Snowflake attribution.
 - Use role grants and agent tool permissions as the account access boundary.
   This wrapper governs commands routed through it. Direct CLI use, other

@@ -12,7 +12,7 @@
     {
       "name": "warehouse-sentinel",
       "source": "./plugins/warehouse-sentinel",
-      "description": "Run tagged Snowflake SQL and Cortex Agent chat under a pinned role and local concurrency limit."
+      "description": "Run tagged Snowflake SQL, chat with Cortex Agents, and rate their replies under a pinned role and local concurrency limit."
     }
   ],
   "metadata": {

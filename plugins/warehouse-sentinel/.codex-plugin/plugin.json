@@ -1,11 +1,11 @@
 {
   "name": "warehouse-sentinel",
-  "version": "0.1.0",
-  "description": "Run tagged Snowflake SQL and Cortex Agent chat under a pinned role and local concurrency limit.",
+  "version": "0.2.0",
+  "description": "Run tagged Snowflake SQL, chat with Cortex Agents, and rate their replies under a pinned role and local concurrency limit.",
   "skills": "./skills/",
   "interface": {
     "displayName": "Warehouse Sentinel",
-    "shortDescription": "Run guarded Snowflake SQL and Cortex Agent chat",
+    "shortDescription": "Run Snowflake SQL, chat with agents, and rate replies",
     "category": "Data",
     "defaultPrompt": "Set up Warehouse Sentinel"
   }

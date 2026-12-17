@@ -71,6 +71,7 @@ marketplace and plugin with `claude plugin validate <path>` before release.
 
 ## Warehouse Sentinel
 
-Run Snowflake SQL and chat with named Cortex Agents from Codex or Claude Code.
+Run Snowflake SQL, chat with named Cortex Agents, and rate their replies from
+Codex or Claude Code.
 Both hosts use the same local account configuration and concurrency limit.
 See the [setup and usage guide](plugins/warehouse-sentinel/README.md).
