@@ -3,16 +3,20 @@ from datetime import date, datetime
 from io import StringIO
 from itertools import combinations
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] /
                        "plugins/obsidian-memory/scripts"))
 import hook
 import inventory
 import memoryctl as ctl
+import windows_schedule
 from shared import write_json
 
 
@@ -74,6 +78,48 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(ctl.hook_config(path, "claude", True)[0], installed)
         self.assertEqual(ctl.hook_config(path, "claude", False)[0],
                          {"theme": "dark", "hooks": {"Stop": [unrelated]}})
+
+    @unittest.skipUnless(ctl.WINDOWS, "Windows PowerShell hook")
+    def test_windows_hook_runs_with_quoted_paths(self):
+        import json
+        import shutil
+
+        runtime = self.root / "a user's runtime"
+        runtime.mkdir()
+        for name in ("hook.py", "shared.py"):
+            shutil.copyfile(ctl.SOURCES / name, runtime / name)
+        profile = self.root / "test profile"
+        write_json(profile / ".local/share/ronakmistry-obsidian-memory/config.json", {
+            "active": True, "vault": str(self.vault), "hosts": ["codex"],
+            "logging": False, "command": "memory",
+        })
+        with patch.object(ctl, "RUNTIME", runtime):
+            path = self.root / "hooks.json"
+            value, _ = ctl.hook_config(path, "codex", True)
+            write_json(path, value)
+            self.assertEqual(ctl.hook_config(path, "codex", True)[0], value)
+            self.assertEqual(ctl.hook_config(path, "codex", False)[0], {"hooks": {}})
+        command = value["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::In.ReadLine() | " + command],
+            input='{"hook_event_name":"SessionStart"}\n', capture_output=True, text=True,
+            env={**ctl.os.environ, "USERPROFILE": str(profile)}, check=True,
+        )
+        context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(str(self.vault), context)
+
+    def test_windows_vault_uri_is_only_sent_for_registered_paths(self):
+        settings = self.root / "obsidian/obsidian.json"
+        with patch.dict(ctl.os.environ, {"APPDATA": str(self.root)}), \
+             patch.object(ctl.os, "startfile", create=True) as open_uri, redirect_stdout(StringIO()):
+            ctl.open_windows_vault(self.vault)
+            open_uri.assert_not_called()
+            write_json(settings, {"vaults": {"test": {"path": str(self.vault)}}})
+            ctl.open_windows_vault(self.vault)
+            uri = open_uri.call_args.args[0]
+            self.assertIn("%20", uri)
+            self.assertEqual(parse_qs(urlsplit(uri).query)["path"], [str(self.vault)])
 
     def test_changes_rollback_when_second_settings_write_fails(self):
         first, second = self.root / "first.json", self.root / "second.json"
@@ -154,6 +200,41 @@ class MemoryTest(unittest.TestCase):
             config["summary"]["time"] = "10:32"
             ctl.scheduled(config)
             self.assertEqual(refresh.call_count, 2)
+
+    def test_scheduled_summary_uses_existing_notes_without_a_search_index(self):
+        state = self.root / "state"
+        config = {"active": True, "logging": False, "vault": str(self.vault), "index": None,
+                  "summary": {"cadences": ["daily"], "time": "07:00", "ollama": "ollama.exe"}}
+        days = {date(2025, 12, 31): ["previous"], date(2026, 1, 1): ["today"]}
+        with patch.object(ctl, "datetime") as clock, patch.object(ctl, "vault_state", return_value=state), \
+             patch.object(ctl, "ollama_server") as server, patch.object(ctl, "refresh") as refresh, \
+             patch.object(inventory, "read_days", return_value=days), patch.object(inventory, "publish") as publish:
+            clock.now.return_value = datetime(2026, 1, 1, 7, 30)
+            port = server.return_value.__enter__.return_value
+            ctl.scheduled(config)
+            ctl.scheduled(config)
+            publish.assert_called_once_with({date(2025, 12, 31): ["previous"]}, self.vault / "What I did",
+                                            state / "summaries", port, ["daily"], date(2026, 1, 1))
+            refresh.assert_not_called()
+
+    def test_windows_task_uses_interactive_principal_and_retries(self):
+        script = self.root / "Runtime with spaces" / "memoryctl.py"
+        python = self.root / "Python & updates" / "pythonw.exe"
+        sid = "S-1-5-21-1-2-3-1001"
+        task = ET.fromstring(windows_schedule.task_xml(sid, python, script, "07:45", date(2026, 1, 1)))
+        ns = {"": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        self.assertIsNotNone(task.find("Triggers/RegistrationTrigger", namespaces=ns))
+        for path, expected in {
+            "Triggers/CalendarTrigger/StartBoundary": "2026-01-01T07:45:00",
+            "Triggers/CalendarTrigger/Repetition/Interval": "PT1H",
+            "Triggers/LogonTrigger/UserId": sid,
+            "Principals/Principal/LogonType": "InteractiveToken",
+            "Settings/StartWhenAvailable": "true",
+            "Actions/Exec/Command": str(python),
+            "Actions/Exec/Arguments": f'"{script}" scheduled --task',
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(task.findtext(path, namespaces=ns), expected)
 
     def test_marketplace_identifiers_match(self):
         import json

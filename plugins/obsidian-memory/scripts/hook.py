@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Local, dependency-free agent lifecycle memory. No network or transcript access."""
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
@@ -9,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from shared import CONFIG, read_json
+from shared import CONFIG, locked, read_json
 
 def clean(value, limit=24000):
     text = str(value or '')
@@ -33,11 +32,11 @@ def read_limited(path, limit):
 
 def append(path, marker, body, heading):
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.parent.is_symlink():
-        raise ValueError("Sessions directory must not be a symlink")
-    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'a+', encoding='utf-8') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+    if path.parent.is_symlink() or path.is_symlink() or getattr(path.parent, 'is_junction', lambda: False)():
+        raise ValueError("Session notes and their directory must not be links")
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, 'a+', encoding='utf-8') as handle, locked(handle):
         handle.seek(0)
         existing = handle.read()
         lines = existing.splitlines()
@@ -103,6 +102,6 @@ def escape_markers(text):
 if __name__ == "__main__":
     os.umask(0o077)
     try:
-        print(json.dumps(run(sys.argv[1], json.load(sys.stdin), read_json(CONFIG))))
+        print(json.dumps(run(sys.argv[1], json.load(sys.stdin.buffer), read_json(CONFIG))))
     except (OSError, ValueError, KeyError, TypeError):
         print(json.dumps({"systemMessage": "Obsidian Memory hook failed. Run its status command."}))
