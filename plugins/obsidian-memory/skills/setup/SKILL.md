@@ -32,11 +32,13 @@ printed by setup for subsequent operations. Quote paths and pass user input as a
    Obsidian and may need the user's normal OS or sandbox approval for writes. Ask the
    user to restart the selected clients and use Codex `/hooks` to review new hooks.
    Verify configuration with the installed launcher’s `status` command.
-4. On macOS, offer optional local Qwen summaries if logging is on. Keep them off by default.
+4. Offer optional local Qwen summaries if logging is on or the vault already has session notes.
+   Keep them off by default.
    If the user opts in, ask which of daily, weekly, and monthly to generate (any
    combination), and ask their preferred local time with **7:00 a.m.** as the default.
    Convert the user's choice to 24-hour `HH:MM`. Explain that downloading Qwen requires
-   Ollama and a model download. Run `summary-preview` and show the sample (from synthetic
+   Ollama and a model download. On Windows, install Ollama first with
+   `winget install --id Ollama.Ollama --exact`. Run `summary-preview` and show the sample (from synthetic
    data). After the user reviews it, run `summary-enable --cadence daily --time 07:00`
    substituting the time and repeating `--cadence` for each selected cadence. Explain
    that completed periods can be generated from existing session logs in the vault.

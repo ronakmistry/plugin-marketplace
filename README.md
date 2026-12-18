@@ -4,8 +4,9 @@
 
 Set up a local Obsidian vault shared by Claude Code and Codex on macOS and Windows.
 Both clients can load curated notes and search the same vault. If you enable logging,
-hooks save prompts and final replies as Markdown. macOS uses QMD and supports optional
-local Qwen summaries through Ollama. Windows searches the Markdown files directly.
+hooks save prompts and final replies as Markdown. Both platforms support optional
+local Qwen summaries through Ollama. macOS uses QMD, and Windows searches the Markdown
+files directly.
 
 ### Install
 
@@ -44,8 +45,7 @@ python .\plugins\obsidian-memory\scripts\memoryctl.py setup --vault "$env:USERPR
 ```
 
 Use the PowerShell command printed by setup to run `status`, `search`, or `disable`.
-The `search` command matches literal text without a separate index. Scheduled summaries
-are available on macOS.
+The `search` command matches literal text without a separate index.
 
 ### Summaries and search
 
@@ -53,13 +53,18 @@ Logging is opt-in. It captures bounded user prompts and final replies with
 best-effort redaction. Pick a folder outside synced storage if you want the
 logged text to stay on this Mac.
 
-With logging enabled, you can preview Qwen3 4B and choose daily, weekly, monthly,
-or any combination. Setup asks your preferred time and defaults to **7:00 a.m.
-local time**. A macOS LaunchAgent catches up after missed runs. Summaries use
-closed periods and link to the evidence. If daily notes are off, longer summaries
-link straight to session notes. Ollama and the model are installed only when
-you request a preview. The first scheduled run can process existing eligible
-session notes in the selected vault.
+You can preview Qwen3 4B and choose daily, weekly, monthly, or any combination, using
+**7:00 a.m. local time** by default. Summaries use closed periods and link to the
+evidence. If daily notes are off, longer summaries link straight to session notes.
+The first run can summarize existing session notes even with future logging disabled.
+
+On macOS, `summary-preview` installs Ollama as needed. On Windows, install Ollama
+first with `winget install --id Ollama.Ollama --exact`. Run `summary-preview` to
+download the model and review a sample from synthetic data. Then run
+`summary-enable --cadence daily --time 07:00` using the command printed by setup.
+A macOS LaunchAgent or a per-user Windows scheduled task retries missed runs. On
+Windows, the task runs while you are signed in and also checks for work at sign-in.
+Its log is at `~/.local/share/ronakmistry-obsidian-memory/state/summary.log`.
 
 Use the installed launcher to manage the setup from a terminal:
 

@@ -1,7 +1,8 @@
 """Set up, inspect, repair, and disable local Obsidian Memory."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import sys
 import tempfile
 import time
 from urllib.error import URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
 import inventory
@@ -23,6 +24,9 @@ from shared import CONFIG, ROOT, RUNTIME, STATE, COLLECTIONS, atomic, locked, re
 
 HOME = Path.home()
 WINDOWS = os.name == "nt"
+if WINDOWS:
+    import windows_schedule
+
 LABEL = "local.ronakmistry.obsidian-memory"
 PLIST = HOME / "Library/LaunchAgents" / f"{LABEL}.plist"
 DOMAIN = None if WINDOWS else f"gui/{os.getuid()}"
@@ -186,6 +190,10 @@ def qmd_run(index, *args, **kwargs):
     return run(index["binary"], "--index", "obsidian-memory", *args, env=qmd_env(index), **kwargs)
 
 
+def vault_state(vault):
+    return STATE / "indexes" / hashlib.sha256(os.fsencode(vault)).hexdigest()[:24]
+
+
 def init_qmd(vault):
     npm = formula("node@24", "npm")
     sqlite = formula("sqlite", "sqlite3")
@@ -196,8 +204,7 @@ def init_qmd(vault):
     if installed.get("version") != QMD_VERSION:
         run(npm, "install", "--save-exact", "--prefix", str(prefix), f"@tobilu/qmd@{QMD_VERSION}",
             env={**os.environ, "PATH": path})
-    import hashlib
-    index = STATE / "indexes" / hashlib.sha256(os.fsencode(vault)).hexdigest()[:24]
+    index = vault_state(vault)
     config = index / "config"
     config.mkdir(parents=True, exist_ok=True)
     settings = {"binary": str(binary), "config": str(config), "db": str(index / "index.sqlite"),
@@ -286,6 +293,18 @@ def init_vault(vault):
                 handle.write(f"# {title}\n")
 
 
+def open_windows_vault(vault):
+    appdata = Path(os.environ.get("APPDATA", HOME / "AppData/Roaming"))
+    try:
+        registered = read_json(appdata / "obsidian/obsidian.json", {}).get("vaults", {})
+        if any(Path(entry["path"]).resolve() == vault for entry in registered.values()):
+            os.startfile("obsidian://open?" + urlencode({"path": str(vault)}, quote_via=quote))
+            return
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    print(f"In Obsidian, choose Open folder as vault and select {vault}.")
+
+
 def setup(args):
     vault = args.vault.expanduser().resolve()
     previous = read_json(CONFIG, {})
@@ -327,10 +346,7 @@ def setup(args):
               "logging": args.logging == "on", "index": index, "command": command}
     write_json(CONFIG, config)
     if WINDOWS:
-        try:
-            os.startfile("obsidian://open?" + urlencode({"path": str(vault)}))
-        except OSError:
-            print("Open the vault folder in Obsidian after installing the Windows app.")
+        open_windows_vault(vault)
     else:
         subprocess.run(["/usr/bin/open", "-a", "Obsidian", str(vault)], check=False)
     print(f"Vault ready at {vault}. Restart the selected clients and review Codex hooks via /hooks.")
@@ -343,6 +359,7 @@ def launchctl(*args, check=False):
 
 def remove_schedule():
     if WINDOWS:
+        windows_schedule.remove()
         return
     target = f"{DOMAIN}/{LABEL}"
     if launchctl("print", target).returncode == 0:
@@ -351,6 +368,9 @@ def remove_schedule():
 
 
 def install_schedule(hour_minute):
+    if WINDOWS:
+        windows_schedule.install(PYTHON, RUNTIME / "memoryctl.py", hour_minute)
+        return
     minute = int(hour_minute.split(":")[1])
     data = plistlib.dumps({
         "Label": LABEL, "ProgramArguments": [PYTHON, str(RUNTIME / "memoryctl.py"), "scheduled"],
@@ -391,7 +411,9 @@ def ollama_server(binary, download=False, models=None):
            "OLLAMA_MODELS": str(models), "OLLAMA_NUM_PARALLEL": "1",
            "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NOPRUNE": "1",
            "OLLAMA_DEBUG_LOG_REQUESTS": "0"}
-    with subprocess.Popen([binary, "serve"], env=env, stdout=subprocess.DEVNULL) as server:
+    flags = subprocess.CREATE_NO_WINDOW if WINDOWS else 0
+    with subprocess.Popen([binary, "serve"], env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=sys.stderr, creationflags=flags) as server:
         try:
             for _ in range(100):
                 if server.poll() is not None:
@@ -415,8 +437,19 @@ def ollama_server(binary, download=False, models=None):
                     server.kill()
 
 
-def preview(config):
-    binary = formula("ollama", "ollama")
+def ollama_binary():
+    if not WINDOWS:
+        return formula("ollama", "ollama")
+    local_apps = Path(os.environ.get("LOCALAPPDATA", HOME / "AppData/Local"))
+    candidates = [shutil.which("ollama.exe"), local_apps / "Programs/Ollama/ollama.exe"]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return str(Path(candidate).resolve())
+    raise ValueError("Install Ollama for Windows first (winget install --id Ollama.Ollama --exact).")
+
+
+def preview():
+    binary = ollama_binary()
     with ollama_server(binary, download=True) as port:
         sample = inventory.preview(port)
     print(sample)
@@ -443,17 +476,19 @@ def scheduled(config):
     if not config.get("active") or not summary or now.strftime("%H:%M") < summary["time"]:
         return
     vault = Path(config["vault"])
-    index = Path(config["index"]["db"]).parent
-    marker = index / "summary-success.json"
+    index = config.get("index")
+    state = Path(index["db"]).parent if index else vault_state(vault)
+    marker = state / "summary-success.json"
     completed = [now.date().isoformat(), summary["time"], summary["cadences"]]
     if read_json(marker) == completed:
         return
     days = {day: records for day, records in inventory.read_days(vault).items() if day < now.date()}
     if days:
         with ollama_server(summary["ollama"]) as port:
-            inventory.publish(days, vault / "What I did", index / "summaries", port,
+            inventory.publish(days, vault / "What I did", state / "summaries", port,
                               summary["cadences"], now.date())
-    refresh(config["index"])
+    if index:
+        refresh(index)
     write_json(marker, completed)
 
 
@@ -483,7 +518,8 @@ def main():
     enable.add_argument("--cadence", action="append", choices=CADENCES, required=True)
     enable.add_argument("--time", type=schedule_time, default="07:00")
     commands.add_parser("summary-disable")
-    commands.add_parser("scheduled")
+    job = commands.add_parser("scheduled")
+    job.add_argument("--task", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     os.umask(0o077)
     if args.action == "plan":
@@ -498,8 +534,6 @@ def main():
             raise ValueError("Run setup first.")
         search(config, args.query, args.collection)
         return
-    if WINDOWS and args.action in ("summary-preview", "summary-enable", "scheduled"):
-        raise ValueError("Scheduled Qwen summaries require macOS.")
     with exclusive(ROOT / "manage.lock"):
         config = read_json(CONFIG, {})
         if args.action == "status":
@@ -511,8 +545,9 @@ def main():
                     registered = sum(any(managed_handler(handler) for handler in group["hooks"])
                                      for groups in current.values() for group in groups)
                     print(f"{host}: {registered}/{len(EVENTS)} memory hook registrations in {path}")
-                if config.get("summary") and not WINDOWS:
-                    loaded = launchctl("print", f"{DOMAIN}/{LABEL}").returncode == 0
+                if config.get("summary"):
+                    loaded = (windows_schedule.loaded() if WINDOWS else
+                              launchctl("print", f"{DOMAIN}/{LABEL}").returncode == 0)
                     print(f"Summary job: {'loaded' if loaded else 'missing'}")
         elif args.action == "setup":
             setup(args)
@@ -532,18 +567,28 @@ def main():
             else:
                 print("Markdown search reads the vault directly. No index to refresh.")
         elif args.action == "summary-preview":
-            preview(config)
+            preview()
         elif args.action == "summary-enable":
-            if not config.get("active") or not config["logging"]:
-                raise ValueError("Enable session logging before scheduling summaries.")
+            if not config.get("active"):
+                raise ValueError("Run setup before scheduling summaries.")
             enable_summary(config, args)
         elif args.action == "scheduled":
             scheduled(config)
 
 
-if __name__ == "__main__":
+def cli():
     try:
         main()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         print(f"Obsidian Memory: {error}", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    if WINDOWS and sys.argv[1:] == ["scheduled", "--task"]:
+        STATE.mkdir(parents=True, exist_ok=True)
+        with (STATE / "summary.log").open("a", encoding="utf-8", buffering=1) as log:
+            with redirect_stdout(log), redirect_stderr(log):
+                cli()
+    else:
+        cli()
