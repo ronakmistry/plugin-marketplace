@@ -2,10 +2,10 @@
 
 ## Obsidian Memory
 
-Set up a local Obsidian vault shared by Claude Code and Codex on macOS. Both clients
-can load curated notes and search the same vault with QMD. If you enable logging,
-hooks save prompts and final replies as Markdown. Optional Qwen summaries run
-locally through Ollama.
+Set up a local Obsidian vault shared by Claude Code and Codex on macOS and Windows.
+Both clients can load curated notes and search the same vault. If you enable logging,
+hooks save prompts and final replies as Markdown. macOS uses QMD and supports optional
+local Qwen summaries through Ollama. Windows searches the Markdown files directly.
 
 ### Install
 
@@ -29,10 +29,23 @@ and install **Obsidian Memory**. In a new chat, invoke the plugin and ask
 “Run Obsidian Memory Setup.”
 
 Setup offers a new vault at `~/Documents/Obsidian Memory` or an existing vault.
-It uses Homebrew for missing dependencies and can configure either or both clients,
+It uses Homebrew for missing macOS dependencies and can configure either or both clients,
 regardless of which client started setup. Restart the configured clients afterward.
 Codex prompts you to review and trust the native hooks under **Settings → Hooks**
 or `/hooks` in the CLI.
+
+**Windows terminal setup**
+
+Install Python 3.10 or newer and the Obsidian desktop app. From the repository root
+in PowerShell, run the following, adding `--host claude` to configure Claude Code too.
+
+```powershell
+python .\plugins\obsidian-memory\scripts\memoryctl.py setup --vault "$env:USERPROFILE\Documents\Obsidian Memory" --host codex --logging off
+```
+
+Use the PowerShell command printed by setup to run `status`, `search`, or `disable`.
+The `search` command matches literal text without a separate index. Scheduled summaries
+are available on macOS.
 
 ### Summaries and search
 

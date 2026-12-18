@@ -4,7 +4,7 @@
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime, timedelta
-import fcntl
+from shared import locked
 import hashlib
 import http.client
 import json
@@ -100,8 +100,7 @@ def read_days(vault):
     for path in sorted((vault / "Sessions").glob("*.md")):
         if path.is_symlink() or not re.fullmatch(r"[\da-f]{24}", path.stem):
             continue
-        with path.open(encoding="utf-8") as handle:
-            fcntl.flock(handle, fcntl.LOCK_SH)
+        with path.open(encoding="utf-8") as handle, locked(handle, shared=True):
             text = handle.read()
         events = list(EVENT.finditer(text))
         if not events:
@@ -432,7 +431,7 @@ def update_rollup(period, days, output, state, port, daily, link_daily):
     for day in days:
         daily_note = daily / f"{day}.md"
         if daily_note.exists():
-            notes[str(day)] = daily_note.read_text()
+            notes[str(day)] = daily_note.read_text(encoding="utf-8")
     digest = hashlib.sha256(json.dumps([ROLLUP_VERSION, MODEL, link_daily, notes]).encode()).hexdigest()
     if not notes and key not in state and not note.exists():
         return False
@@ -456,7 +455,7 @@ class ExistingNoteError(ValueError):
 
 
 def publish_note(path, text):
-    if path.is_symlink() or (path.exists() and not path.read_text().startswith(OWNED)):
+    if path.is_symlink() or (path.exists() and not path.read_text(encoding="utf-8").startswith(OWNED)):
         raise ExistingNoteError(f"Preserved existing note at {path}. Move it to allow generation at that path.")
     write_atomic(path, OWNED + "\n" + text)
 
@@ -479,9 +478,9 @@ def publish(days, output, state, port, cadences, today):
         evidence = daily / f"{day}.md"
         if "daily" in cadences and evidence.is_file():
             note = output / evidence.name
-            new_text = evidence.read_text()
+            new_text = evidence.read_text(encoding="utf-8")
             try:
-                if not note.is_file() or note.read_text() != OWNED + "\n" + new_text:
+                if not note.is_file() or note.read_text(encoding="utf-8") != OWNED + "\n" + new_text:
                     publish_note(note, new_text)
                 published.add(day)
             except ExistingNoteError as error:

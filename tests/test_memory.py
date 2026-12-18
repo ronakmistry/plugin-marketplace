@@ -3,6 +3,7 @@ from datetime import date, datetime
 from io import StringIO
 from itertools import combinations
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -74,6 +75,36 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(ctl.hook_config(path, "claude", True)[0], installed)
         self.assertEqual(ctl.hook_config(path, "claude", False)[0],
                          {"theme": "dark", "hooks": {"Stop": [unrelated]}})
+
+    @unittest.skipUnless(ctl.WINDOWS, "Windows PowerShell hook")
+    def test_windows_hook_runs_with_quoted_paths(self):
+        import json
+        import shutil
+
+        runtime = self.root / "a user's runtime"
+        runtime.mkdir()
+        for name in ("hook.py", "shared.py"):
+            shutil.copyfile(ctl.SOURCES / name, runtime / name)
+        profile = self.root / "test profile"
+        write_json(profile / ".local/share/ronakmistry-obsidian-memory/config.json", {
+            "active": True, "vault": str(self.vault), "hosts": ["codex"],
+            "logging": False, "command": "memory",
+        })
+        with patch.object(ctl, "RUNTIME", runtime):
+            path = self.root / "hooks.json"
+            value, _ = ctl.hook_config(path, "codex", True)
+            write_json(path, value)
+            self.assertEqual(ctl.hook_config(path, "codex", True)[0], value)
+            self.assertEqual(ctl.hook_config(path, "codex", False)[0], {"hooks": {}})
+        command = value["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::In.ReadLine() | " + command],
+            input='{"hook_event_name":"SessionStart"}\n', capture_output=True, text=True,
+            env={**ctl.os.environ, "USERPROFILE": str(profile)}, check=True,
+        )
+        context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(str(self.vault), context)
 
     def test_changes_rollback_when_second_settings_write_fails(self):
         first, second = self.root / "first.json", self.root / "second.json"

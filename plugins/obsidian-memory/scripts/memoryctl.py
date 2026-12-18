@@ -2,7 +2,6 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -16,15 +15,17 @@ import sys
 import tempfile
 import time
 from urllib.error import URLError
+from urllib.parse import urlencode
 from urllib.request import urlopen
 
 import inventory
-from shared import CONFIG, ROOT, RUNTIME, STATE, COLLECTIONS, atomic, read_json, write_json
+from shared import CONFIG, ROOT, RUNTIME, STATE, COLLECTIONS, atomic, locked, read_json, write_json
 
 HOME = Path.home()
+WINDOWS = os.name == "nt"
 LABEL = "local.ronakmistry.obsidian-memory"
 PLIST = HOME / "Library/LaunchAgents" / f"{LABEL}.plist"
-DOMAIN = f"gui/{os.getuid()}"
+DOMAIN = None if WINDOWS else f"gui/{os.getuid()}"
 QMD_VERSION = "2.9.0"
 CADENCES = ("daily", "weekly", "monthly")
 EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
@@ -64,18 +65,38 @@ def hook_file(host):
 
 
 def legacy_handler(handler):
+    command = handler.get("command", "")
+    if WINDOWS:
+        return re.search(r'''(?:^|[\\/\s'"])obsidian-memory\.py(?:$|[\s'"])''',
+                         command, re.IGNORECASE) is not None
     try:
         return any(Path(word).name == "obsidian-memory.py" for word in
-                   shlex.split(handler.get("command", "")))
+                   shlex.split(command))
     except ValueError:
         return False
 
 
 def managed_handler(handler):
+    command = handler.get("command", "")
+    if WINDOWS:
+        script = powershell_literal(RUNTIME / "hook.py")
+        return any(command.startswith("& '") and command.endswith(f" {script} {host}")
+                   for host in ("codex", "claude"))
     try:
-        return str(RUNTIME / "hook.py") in shlex.split(handler.get("command", ""))
+        return str(RUNTIME / "hook.py") in shlex.split(command)
     except ValueError:
         return False
+
+
+def powershell_literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def hook_command(host):
+    script = RUNTIME / "hook.py"
+    if WINDOWS:
+        return f"& {powershell_literal(PYTHON)} {powershell_literal(script)} {host}"
+    return shlex.join([PYTHON, str(script), host])
 
 
 def hook_config(path, host, enabled, replace_legacy=False):
@@ -101,11 +122,11 @@ def hook_config(path, host, enabled, replace_legacy=False):
     if enabled:
         if legacy and not replace_legacy:
             raise ValueError(f"Found standalone Obsidian hooks in {path}. Confirm the switch first.")
-        command = shlex.join([PYTHON, str(RUNTIME / "hook.py"), host])
+        handler = {"type": "command", "command": hook_command(host), "timeout": 5}
+        if WINDOWS and host == "claude":
+            handler["shell"] = "powershell"
         for event in EVENTS:
-            updated.setdefault(event, []).append({
-                "hooks": [{"type": "command", "command": command, "timeout": 5}],
-            })
+            updated.setdefault(event, []).append({"hooks": [handler]})
     return {**original, "hooks": updated}, legacy
 
 
@@ -145,13 +166,15 @@ def copy_runtime():
 
 
 def launcher():
+    if WINDOWS:
+        return f"& {powershell_literal(PYTHON)} {powershell_literal(RUNTIME / 'memoryctl.py')}"
     command = HOME / ".local/bin/ronak-obsidian-memory"
     data = ("#!/bin/sh\nexec " + shlex.join([PYTHON, str(RUNTIME / "memoryctl.py")]) + ' "$@"\n').encode()
     if command.exists() and command.read_bytes() != data:
         if str(RUNTIME / "memoryctl.py").encode() not in command.read_bytes():
             raise ValueError(f"Launcher already exists at {command}")
     atomic(command, data, 0o700)
-    return str(command)
+    return shlex.quote(str(command))
 
 
 def qmd_env(index):
@@ -203,6 +226,9 @@ def refresh(index):
 
 
 def search(config, query, collection):
+    if not config.get("index"):
+        search_markdown(config, query, collection)
+        return
     index = config["index"]
     snapshot = Path(index["db"]).with_name("snapshot.sqlite")
     try:
@@ -220,27 +246,31 @@ def search(config, query, collection):
             qmd_run(local, "search", query, "-c", collection)
     except (OSError, subprocess.SubprocessError):
         print("QMD search failed. Searching the Markdown files directly.", file=sys.stderr)
-        directory = Path(config["vault"]) / COLLECTIONS[collection]
-        for note in sorted(directory.rglob("*.md")):
-            for number, line in enumerate(note.read_text(errors="replace").splitlines(), 1):
-                if query.casefold() in line.casefold():
-                    print(f"{note}:{number}: {line[:240]}")
+        search_markdown(config, query, collection)
+
+
+def search_markdown(config, query, collection):
+    directory = Path(config["vault"]) / COLLECTIONS[collection]
+    for note in sorted(directory.rglob("*.md")):
+        for number, line in enumerate(note.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if query.casefold() in line.casefold():
+                print(f"{note}:{number}: {line[:240]}")
 
 
 @contextmanager
 def exclusive(path, wait=True):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    with path.open("a") as handle, locked(handle, wait=wait):
         yield
 
 
 def check_vault(vault):
-    if vault in {HOME, Path("/")}:
+    if vault == HOME or vault == vault.parent:
         raise ValueError("Choose a dedicated folder for the vault.")
     for relative in COLLECTIONS.values():
         folder = vault / relative
-        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        if (folder.is_symlink() or getattr(folder, "is_junction", lambda: False)()
+                or (folder.exists() and not folder.is_dir())):
             raise ValueError(f"Expected a normal directory at {folder}")
 
 
@@ -275,15 +305,15 @@ def setup(args):
         path = Path(raw_path)
         if path not in changes:
             changes[path], _ = hook_config(path, host, False)
-    if not any((folder / "Obsidian.app").is_dir()
-               for folder in (Path("/Applications"), HOME / "Applications")):
+    if not WINDOWS and not any((folder / "Obsidian.app").is_dir()
+                               for folder in (Path("/Applications"), HOME / "Applications")):
         run(brew(), "install", "--cask", "obsidian")
     init_vault(vault)
-    index = init_qmd(vault)
+    index = None if WINDOWS else init_qmd(vault)
     copy_runtime()
     command = launcher()
     save_hooks(changes)
-    if legacy:
+    if legacy and not WINDOWS:
         for label in LEGACY_JOBS:
             old_plist = HOME / "Library/LaunchAgents" / f"{label}.plist"
             if old_plist.is_file():
@@ -294,11 +324,17 @@ def setup(args):
             old_plist.unlink(missing_ok=True)
     config = {**previous, "active": True, "vault": str(vault), "hosts": hosts,
               "hook_files": {host: str(path) for host, path in selected.items()},
-              "logging": args.logging == "on", "index": index, "command": shlex.quote(command)}
+              "logging": args.logging == "on", "index": index, "command": command}
     write_json(CONFIG, config)
-    subprocess.run(["/usr/bin/open", "-a", "Obsidian", str(vault)], check=False)
+    if WINDOWS:
+        try:
+            os.startfile("obsidian://open?" + urlencode({"path": str(vault)}))
+        except OSError:
+            print("Open the vault folder in Obsidian after installing the Windows app.")
+    else:
+        subprocess.run(["/usr/bin/open", "-a", "Obsidian", str(vault)], check=False)
     print(f"Vault ready at {vault}. Restart the selected clients and review Codex hooks via /hooks.")
-    print(f"Run {shlex.quote(command)} status to inspect the installation.")
+    print(f"Run {command} status to inspect the installation.")
 
 
 def launchctl(*args, check=False):
@@ -306,6 +342,8 @@ def launchctl(*args, check=False):
 
 
 def remove_schedule():
+    if WINDOWS:
+        return
     target = f"{DOMAIN}/{LABEL}"
     if launchctl("print", target).returncode == 0:
         launchctl("bootout", target, check=True)
@@ -460,6 +498,8 @@ def main():
             raise ValueError("Run setup first.")
         search(config, args.query, args.collection)
         return
+    if WINDOWS and args.action in ("summary-preview", "summary-enable", "scheduled"):
+        raise ValueError("Scheduled Qwen summaries require macOS.")
     with exclusive(ROOT / "manage.lock"):
         config = read_json(CONFIG, {})
         if args.action == "status":
@@ -471,7 +511,7 @@ def main():
                     registered = sum(any(managed_handler(handler) for handler in group["hooks"])
                                      for groups in current.values() for group in groups)
                     print(f"{host}: {registered}/{len(EVENTS)} memory hook registrations in {path}")
-                if config.get("summary"):
+                if config.get("summary") and not WINDOWS:
                     loaded = launchctl("print", f"{DOMAIN}/{LABEL}").returncode == 0
                     print(f"Summary job: {'loaded' if loaded else 'missing'}")
         elif args.action == "setup":
@@ -487,7 +527,10 @@ def main():
                             for host, path in config["hook_files"].items()})
             write_json(CONFIG, config)
         elif args.action == "refresh":
-            refresh(config["index"])
+            if config.get("index"):
+                refresh(config["index"])
+            else:
+                print("Markdown search reads the vault directly. No index to refresh.")
         elif args.action == "summary-preview":
             preview(config)
         elif args.action == "summary-enable":
