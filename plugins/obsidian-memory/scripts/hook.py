@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 
+from notes import find_note, is_automated, note_title
 from shared import CONFIG, read_json
 
 def clean(value, limit=24000):
@@ -77,10 +78,18 @@ def run(host, data, config):
     if not config["logging"] or not data.get("session_id"):
         return {}
     session_key = safe_id(host + ":" + data["session_id"])
-    path = vault / "Sessions" / (session_key + ".md")
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
     workspace = clean(data.get("cwd"), 800).replace("\n", " ").replace("\r", " ")
-    heading = f"# {host} session\n\nWorkspace: {workspace}\nStarted: {now}\n"
+    path = find_note(vault / "Sessions", session_key)
+    heading = ""
+    if path is None:
+        # Only a real request starts a note, which also skips replies to automated prompts.
+        if event != "UserPromptSubmit" or is_automated(data.get("prompt")):
+            return {}
+        title = note_title(now, workspace, clean(data.get("prompt"), 12000))
+        path = vault / "Sessions" / f"{title} ({session_key[:6]}).md"
+        heading = (f"# {title}\n\nClient: {host}\nNote ID: {session_key}\n"
+                   f"Workspace: {workspace}\nStarted: {now}\n")
     turn = data.get("turn_id" if host == "codex" else "prompt_id") or ""
     turn_marker = f"\n<!-- turn:{safe_id(turn)} -->" if turn else ""
     if event == "UserPromptSubmit":

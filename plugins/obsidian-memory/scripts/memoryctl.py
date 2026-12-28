@@ -411,11 +411,16 @@ def scheduled(config):
     if read_json(marker) == completed:
         return
     days = {day: records for day, records in inventory.read_days(vault).items() if day < now.date()}
-    if days:
-        with ollama_server(summary["ollama"]) as port:
-            inventory.publish(days, vault / "What I did", index / "summaries", port,
-                              summary["cadences"], now.date())
-    refresh(config["index"])
+    complete = True
+    try:
+        if days:
+            with ollama_server(summary["ollama"]) as port:
+                complete = inventory.publish(days, vault / "What I did", index / "summaries", port,
+                                             summary["cadences"], now.date(), inventory.note_names(vault))
+    finally:
+        refresh(config["index"])  # Search stays current even when a summary fails.
+    if not complete:
+        raise ValueError("Some summaries failed. The next hourly run retries them.")
     write_json(marker, completed)
 
 

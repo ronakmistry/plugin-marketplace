@@ -1,5 +1,5 @@
-from contextlib import redirect_stdout
-from datetime import date, datetime
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import date, datetime, timedelta
 from io import StringIO
 from itertools import combinations
 from pathlib import Path
@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] /
 import hook
 import inventory
 import memoryctl as ctl
+import notes
 from shared import write_json
 
 
@@ -57,6 +58,71 @@ class MemoryTest(unittest.TestCase):
         outcomes = next(iter(inventory.read_days(self.vault).values()))
         self.assertEqual(len(outcomes), 2)
         self.assertTrue(all(row["request"].startswith("password=[REDACTED]") for row in outcomes))
+
+    def log(self, event, session="fixture", **fields):
+        config = {"active": True, "vault": str(self.vault), "hosts": ["codex"], "logging": True, "command": "memory"}
+        hook.run("codex", {"session_id": session, "cwd": "/projects/Demo", "hook_event_name": event, **fields}, config)
+
+    def test_readable_names_survive_renaming_and_reach_summaries(self):
+        self.log("UserPromptSubmit", turn_id="1", prompt="Okay, fix the [sync](https://example.com) job: *all* rows drop?")
+        note, = (self.vault / "Sessions").glob("*.md")
+        self.assertRegex(note.name, r"^\d{4}-\d\d-\d\d Demo - Fix the sync job all rows drop \([\da-f]{6}\)\.md$")
+        renamed = note.rename(note.with_name("My title " + note.name[-11:]))
+        self.log("Stop", turn_id="1", last_assistant_message="Updated the sync job today.")
+        self.assertEqual(list((self.vault / "Sessions").glob("*.md")), [renamed])
+        days = inventory.read_days(self.vault)
+        day, = days
+        output = self.vault / "What I did"
+        with patch.object(inventory, "generate", return_value={"items": []}), redirect_stdout(StringIO()):
+            self.assertTrue(inventory.publish(days, output, self.root / "state", 1, ["daily"],
+                                              day + timedelta(days=1), inventory.note_names(self.vault)))
+        self.assertIn(f"[[Sessions/{renamed.stem}|session ", (output / f"{day}.md").read_text())
+
+    def test_notes_from_earlier_versions_keep_working(self):
+        legacy = self.vault / "Sessions" / (hook.safe_id("codex:fixture") + ".md")
+        legacy.write_text("# codex session\n\nWorkspace: /projects/Demo\n")
+        self.log("UserPromptSubmit", prompt="Continue")
+        self.log("Stop", last_assistant_message="Updated the report.")
+        self.assertEqual(list(legacy.parent.iterdir()), [legacy])
+        self.assertEqual(len(inventory.read_days(self.vault)), 1)
+
+    def test_automated_prompts_are_not_logged(self):
+        for opening in notes.AUTOMATED:
+            self.log("UserPromptSubmit", prompt=opening.replace("# Overview ", "# Overview\n\n") + " More.")
+            self.log("Stop", last_assistant_message="Suggestion")
+        self.assertEqual(list((self.vault / "Sessions").iterdir()), [])
+        self.log("UserPromptSubmit", prompt="# Overview\n\nSummarize my project")
+        self.assertEqual(len(list((self.vault / "Sessions").iterdir())), 1)
+
+    def test_one_bad_day_does_not_block_other_days_or_search(self):
+        days = {date(2025, 12, 2): [], date(2025, 12, 3): []}
+        item = ("Demo", "completed", "Verified the fixture.", {"0" * 24})
+        output, state = self.vault / "What I did", self.root / "state"
+        with patch.object(inventory, "collect_items", side_effect=[RuntimeError("offline"), [item]]), \
+             redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertFalse(inventory.publish(days, output, state, 1, ["daily"], date(2025, 12, 4)))
+        self.assertEqual([path.name for path in output.glob("*.md")], ["2025-12-03.md"])
+        config = {"active": True, "vault": str(self.vault), "index": {"db": str(state / "index.sqlite")},
+                  "summary": {"time": "00:00", "cadences": ["daily"], "ollama": "ollama"}}
+        with patch.object(ctl, "refresh") as refresh, patch.object(ctl, "ollama_server"), \
+             patch.object(inventory, "read_days", return_value=days), \
+             patch.object(inventory, "publish", return_value=False):
+            with self.assertRaisesRegex(ValueError, "Some summaries failed"):
+                ctl.scheduled(config)
+            refresh.assert_called_once()
+        self.assertFalse((state / "summary-success.json").exists())
+
+    def test_incomplete_batches_split_then_use_reported_outcomes(self):
+        for turn in ("first", "second"):
+            self.log("UserPromptSubmit", turn_id=turn, prompt=f"Change the {turn} report")
+            self.log("Stop", turn_id=turn, last_assistant_message=f"Updated the {turn} report today.")
+        records, = inventory.read_days(self.vault).values()
+        with patch.object(inventory, "generate", side_effect=inventory.IncompleteSummary("short")) as generate, \
+             redirect_stderr(StringIO()):
+            items = list(inventory.collect_items(records, 1))
+        self.assertEqual(generate.call_count, 3)
+        self.assertEqual(sorted(item[2] for item in items),
+                         ["Updated the first report today.", "Updated the second report today."])
 
     def test_logging_opt_in(self):
         config = {"active": True, "vault": str(self.vault), "hosts": ["claude"],

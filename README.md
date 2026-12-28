@@ -40,6 +40,12 @@ Logging is opt-in. It captures bounded user prompts and final replies with
 best-effort redaction. Pick a folder outside synced storage if you want the
 logged text to stay on this Mac.
 
+Session notes are named by date, project, and first request, such as
+`2026-01-15 Website - Fix the sync job (a1b2c3).md`. You can rename a note as long as
+you keep the short ID in parentheses at the end. Prompts that the Codex app sends on
+its own, such as suggested messages and memory consolidation, are not logged. Notes
+from earlier versions keep their names and continue to work.
+
 With logging enabled, you can preview Qwen3 4B and choose daily, weekly, monthly,
 or any combination. Setup asks your preferred time and defaults to **7:00 a.m.
 local time**. A macOS LaunchAgent catches up after missed runs. Summaries use

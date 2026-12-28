@@ -11,8 +11,11 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import tempfile
+
+from notes import is_automated, link_names, note_id
 
 MODEL = "qwen3:4b"
 VERSION = 6
@@ -37,7 +40,7 @@ USER_CHOICE = re.compile(
     r"\bI (?:choose|chose|decided to|prefer|want to (?:use|go with|stick with))\b",
     re.IGNORECASE,
 )
-MISSING_RESULT = "[No assistant message supplied by Codex.]"
+MISSING_RESULT = re.compile(r"\[No assistant message supplied by [^\]\n]+\]")
 SCHEMA = {
     "type": "object",
     "required": ["items"],
@@ -95,14 +98,30 @@ ROLLUP_HEADINGS = {
 }
 
 
-def read_days(vault):
-    days = defaultdict(list)
+class IncompleteSummary(RuntimeError):
+    """The model answered, but its output cannot be used."""
+
+
+def session_notes(vault):
+    """Yield each session's stable ID, path, and text."""
     for path in sorted((vault / "Sessions").glob("*.md")):
-        if path.is_symlink() or not re.fullmatch(r"[\da-f]{24}", path.stem):
+        if path.is_symlink():
             continue
         with path.open(encoding="utf-8") as handle:
             fcntl.flock(handle, fcntl.LOCK_SH)
             text = handle.read()
+        session = note_id(path, text)
+        if session:
+            yield session, path, text
+
+
+def note_names(vault):
+    return {session: path.stem for session, path, _ in session_notes(vault)}
+
+
+def read_days(vault):
+    days = defaultdict(list)
+    for session, _, text in session_notes(vault):
         events = list(EVENT.finditer(text))
         if not events:
             continue
@@ -130,13 +149,12 @@ def read_days(vault):
                     continue
                 settled.add(turn)
             prompt = "\n\n".join(prompts)
-            if ("Each suggestion must include" in prompt and "pluginId" in prompt
-                    or prompt.startswith("You are an expert at upholding safety and compliance standards for Codex ambient suggestions.")):
+            if is_automated(prompt):
                 continue
-            if kind == "Result" and (not body or body == MISSING_RESULT):
+            if kind == "Result" and (not body or MISSING_RESULT.fullmatch(body)):
                 continue
             days[timestamp.date()].append({
-                "id": path.stem + ":" + marker,
+                "id": session + ":" + marker,
                 "timestamp": timestamp.isoformat(),
                 "workspace": project,
                 "status": "interrupted" if kind == "Interrupt" else "result",
@@ -177,7 +195,7 @@ def generate(rows, port):
     schema["properties"]["items"]["items"]["properties"]["sources"]["items"]["enum"] = [
         json.loads(row)["id"] for row in rows
     ]
-    return generate_json(SYSTEM, rows, schema, port, 2500)
+    return generate_json(SYSTEM, rows, schema, port, 1500)
 
 
 def generate_json(system, rows, schema, port, num_predict):
@@ -196,8 +214,11 @@ def generate_json(system, rows, schema, port, num_predict):
     finally:
         connection.close()
     if not data.get("done") or data.get("done_reason") == "length":
-        raise RuntimeError("Ollama returned an incomplete summary")
-    return json.loads(data["response"])
+        raise IncompleteSummary("Ollama returned an incomplete summary")
+    try:
+        return json.loads(data["response"])
+    except ValueError as error:
+        raise IncompleteSummary("Ollama returned invalid JSON") from error
 
 
 def plain(value, limit):
@@ -216,29 +237,41 @@ def display_passage(value):
     return re.sub(r"\*\*|__|`", "", value).strip(" \t\r\n#")
 
 
+def summarize(rows, port):
+    """Return (item, records by label) pairs, splitting batches the model cannot finish."""
+    sources_by_id = {f"r{index}": row for index, row in enumerate(rows, start=1)}
+    labeled = [json.dumps({**row, "id": label}, ensure_ascii=False) for label, row in sources_by_id.items()]
+    try:
+        response = generate(labeled, port)
+        if not isinstance(response, dict) or not isinstance(response.get("items"), list):
+            raise IncompleteSummary("Invalid summary response")
+    except (IncompleteSummary, socket.timeout) as error:
+        if len(rows) == 1 and isinstance(error, socket.timeout):
+            raise  # The service is likely unhealthy. The next hourly run retries this day.
+        if len(rows) > 1:
+            middle = len(rows) // 2
+            return summarize(rows[:middle], port) + summarize(rows[middle:], port)
+        print(f"Used reported outcomes for one record: {error}", file=sys.stderr, flush=True)
+        return [({"project": project, "category": category, "sources": ["r1"], "evidence": description},
+                 sources_by_id) for project, category, description in reported_outcomes(rows)]
+    return [(item, sources_by_id) for item in response["items"]]
+
+
 def collect_items(records, port):
     items = {}
     for batch in batches(records):
-        sources_by_id = {}
-        rows = []
-        for index, row in enumerate(map(json.loads, batch), start=1):
-            label = f"r{index}"
-            sources_by_id[label] = row
-            rows.append(json.dumps({**row, "id": label}, ensure_ascii=False))
-        response = generate(rows, port)
-        if not isinstance(response, dict) or not isinstance(response.get("items"), list):
-            raise ValueError("Invalid summary response")
-        for item in response["items"]:
+        for item, sources_by_id in summarize([json.loads(row) for row in batch], port):
+            # One unusable item must not discard the rest of the day.
             if not isinstance(item, dict):
-                raise ValueError("Invalid summary item")
+                continue
             category = item.get("category")
             sources = item.get("sources")
-            if category not in CATEGORIES or not isinstance(sources, list) or not sources:
-                raise ValueError("Invalid summary category or sources")
-            if any(not isinstance(source, str) or source not in sources_by_id for source in sources):
-                raise ValueError("Summary cited an unknown source")
-            if category == "completed" and not any(sources_by_id[source]["status"] == "result" for source in sources):
-                raise ValueError("Summary cited only interrupted work as completed")
+            if category not in CATEGORIES or not isinstance(sources, list):
+                continue
+            sources = [source for source in sources if isinstance(source, str) and source in sources_by_id
+                       and (category != "completed" or sources_by_id[source]["status"] == "result")]
+            if not sources:
+                continue
             evidence = item.get("evidence")
             if not isinstance(evidence, str) or not 12 <= len(evidence.strip()) <= 600:
                 continue
@@ -252,7 +285,10 @@ def collect_items(records, port):
             ]
             if not supporting_sources:
                 continue
-            project = plain(item.get("project"), 120)
+            try:
+                project = plain(item.get("project"), 120)
+            except ValueError:
+                project = plain(sources_by_id[supporting_sources[0]]["workspace"] or "General", 120)
             passage = display_passage(evidence)
             if category == "completed" and not COMPLETED_ACTION.match(passage):
                 if not re.search(r"\b(?:selected design|decided|agreed|chosen option)\b", passage, re.I):
@@ -288,22 +324,26 @@ def render(day, items):
     return "\n".join(lines) + "\n"
 
 
-def explicit_findings(records):
-    """Keep directly reported outcomes on days with no valid model selections."""
-    findings = {}
+def reported_outcomes(records):
+    """Yield the first directly reported outcome from each result."""
     for record in records:
         if record["status"] != "result":
             continue
         result = display_passage(record["result"][:6000])
         for line in re.split(r"(?<=[.!?])\s+|\n+", result):
             line = line.strip(" \t#>-")
-            if not COMPLETED_ACTION.match(line) or not 24 <= len(line) <= 350:
-                continue
-            project = plain(record["workspace"] or "General", 120)
-            description = plain(line, 350)
-            key = (project, description)
+            if COMPLETED_ACTION.match(line) and 24 <= len(line) <= 350:
+                yield record["workspace"] or "General", "completed", line
+                break
+
+
+def explicit_findings(records):
+    """Keep directly reported outcomes on days with no valid model selections."""
+    findings = {}
+    for record in records:
+        for project, _, line in reported_outcomes([record]):
+            key = (plain(project, 120), plain(line, 350))
             findings.setdefault(key, set()).add(record["id"].split(":")[0])
-            break
     return [(project, "completed", description, sources)
             for (project, description), sources in findings.items()]
 
@@ -332,8 +372,8 @@ def update_day(day, records, output, state, port):
     if items:
         write_atomic(note, render(day, items))
     elif note.exists():
-        raise ValueError("Regeneration returned no activity for an existing note")
-    state[key] = {"digest": digest, "published": bool(items)}
+        print(f"{day}: no activity found, kept the existing evidence", file=sys.stderr, flush=True)
+    state[key] = {"digest": digest, "published": note.exists()}
     print(f"{day}: {len(records)} source records, {len(items)} inventory items", flush=True)
     return True
 
@@ -424,7 +464,7 @@ def render_rollup(period, selected, notes, link_daily):
     return "\n".join(lines) + "\n"
 
 
-def update_rollup(period, days, output, state, port, daily, link_daily):
+def update_rollup(period, days, output, state, port, daily, link_daily, names):
     kind, label, _, _ = period
     note = output / kind / f"{label}.md"
     key = f"{kind}/{label}"
@@ -440,10 +480,10 @@ def update_rollup(period, days, output, state, port, daily, link_daily):
         return False
     selected = select_rollup_evidence(read_rollup_evidence(notes), port)
     if selected:
-        publish_note(note, render_rollup(period, selected, notes, link_daily))
+        publish_note(note, link_names(render_rollup(period, selected, notes, link_daily), names))
     elif note.exists():
-        raise ValueError("Regeneration returned no evidence for an existing rollup")
-    state[key] = {"digest": digest, "published": bool(selected)}
+        print(f"{key}: no evidence found, kept the existing summary", file=sys.stderr, flush=True)
+    state[key] = {"digest": digest, "published": note.exists()}
     print(f"{key}: {len(notes)} daily notes, {len(selected)} selected items", flush=True)
     return True
 
@@ -461,8 +501,12 @@ def publish_note(path, text):
     write_atomic(path, OWNED + "\n" + text)
 
 
-def publish(days, output, state, port, cadences, today):
-    """Publish selected notes using stable daily evidence kept outside the vault."""
+def publish(days, output, state, port, cadences, today, names=None):
+    """Publish selected notes using stable daily evidence kept outside the vault.
+
+    Evidence links use note IDs, which become file names on publishing. Return whether every
+    period succeeded, so one bad day cannot block the others.
+    """
     from shared import read_json, write_json
 
     daily = state / "daily-evidence"
@@ -472,27 +516,41 @@ def publish(days, output, state, port, cadences, today):
                if period[0].lower() in cadences}
     selected_days = set(days if "daily" in cadences else ())
     selected_days.update(day for dates in periods.values() for day in dates)
+    names = names or {}
     published = set()
+    failed = set()
     for day in sorted(selected_days):
-        if update_day(day, days[day], daily, day_state, port):
-            write_json(state / "days.json", day_state)
+        try:
+            if update_day(day, days[day], daily, day_state, port):
+                write_json(state / "days.json", day_state)
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException, KeyError) as error:
+            print(f"{day}: {error}", file=sys.stderr, flush=True)
+            failed.add(day)
+            continue
         evidence = daily / f"{day}.md"
         if "daily" in cadences and evidence.is_file():
             note = output / evidence.name
-            new_text = evidence.read_text()
+            new_text = link_names(evidence.read_text(), names)
             try:
                 if not note.is_file() or note.read_text() != OWNED + "\n" + new_text:
                     publish_note(note, new_text)
                 published.add(day)
             except ExistingNoteError as error:
                 print(error, file=sys.stderr)
+    complete = not failed
     for period, dates in periods.items():
+        if failed.intersection(dates):
+            continue
         link_daily = set(dates).issubset(published)
         try:
-            if update_rollup(period, dates, output, rollup_state, port, daily, link_daily):
+            if update_rollup(period, dates, output, rollup_state, port, daily, link_daily, names):
                 write_json(state / "rollups.json", rollup_state)
         except ExistingNoteError as error:
             print(error, file=sys.stderr)
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException, KeyError) as error:
+            print(f"{period[0]}/{period[1]}: {error}", file=sys.stderr, flush=True)
+            complete = False
+    return complete
 
 
 def preview(port):
